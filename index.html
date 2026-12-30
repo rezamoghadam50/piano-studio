@@ -136,6 +136,12 @@ dialog td:first-child{white-space:nowrap;color:var(--gold)}
     <option value="mute">Silent</option>
     <option value="hide">Hidden</option>
   </select></label>
+  <label class="lab" title="How close in time your keys must be to count. Start with Easy and tighten as you get better.">Timing <select id="strict">
+    <option value="easy">Easy</option>
+    <option value="normal">Normal</option>
+    <option value="strict">Strict</option>
+  </select></label>
+  <label class="lab" title="Lines that join each left-hand note to the right-hand note it starts with"><input id="tlines" type="checkbox"> Together lines</label>
   <label class="lab" title="Let the app also play the notes you are practising"><input id="guide" type="checkbox"> Guide sound</label>
   <span class="sep"></span>
   <div class="grp">
@@ -295,6 +301,8 @@ dialog td:first-child{white-space:nowrap;color:var(--gold)}
   <table>
     <tr><td>Connect piano</td><td>Plug the Roland into the Mac with a USB cable, open this file in Chrome, click “Connect piano” and allow access.</td></tr>
     <tr><td>Wait for me</td><td>The song stops at each note of your hand until you play it on the piano (or click the key on screen).</td></tr>
+    <tr><td>Timing</td><td>Easy, Normal or Strict: how close in time your keys must be. In Wait mode the keys of a chord must be down together; a key pressed too early does not count, so press it again at the right moment.</td></tr>
+    <tr><td>Together lines</td><td>Dashed lines join each left-hand note to the right-hand note it starts with. When both hands play, the app tells you “Together ✓” or which hand came early.</td></tr>
     <tr><td>Play along</td><td>The song keeps going. Keys flash green when you hit a note and red when you miss.</td></tr>
     <tr><td>Space</td><td>Play / pause</td></tr>
     <tr><td>Scroll</td><td>Move through the song. Cmd+scroll zooms.</td></tr>
@@ -580,6 +588,15 @@ function showResults(){
   const rows = [['Right notes', P.hits]];
   if (along) rows.push(['Missed notes', P.miss]);
   rows.push(['Wrong keys', P.wrong]);
+  if (P.early) rows.push(['Pressed too early', P.early]);
+  const avgOf = a => a && a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  if (along) for (const h of ['R', 'L']){ const a = avgOf(P.offsH && P.offsH[h]); if (a != null && P.offsH[h].length >= 3) rows.push([(h === 'R' ? 'Right' : 'Left') + ' hand timing', Math.abs(a) < 25 ? 'on time' : Math.round(Math.abs(a)) + ' ms ' + (a < 0 ? 'early' : 'late')]); }
+  if (P.gaps && P.gaps.length >= 2){
+    const tog = Math.round(100 * P.gaps.filter(g => Math.abs(g) <= 60).length / P.gaps.length), ag = avgOf(P.gaps);
+    rows.push(['Hands together', tog + '% of chords']);
+    if (Math.abs(ag) > 40) rows.push(['Usually early', (ag < 0 ? 'left hand' : 'right hand') + ', by ' + (Math.abs(ag) / 1000).toFixed(2) + ' s']);
+  }
+  rows.push(['Timing setting', $('strict').selectedOptions[0].textContent]);
   if (along && offs.length >= 4) rows.push(['Timing', Math.abs(avg) < 25 ? 'on time' : Math.round(Math.abs(avg)) + ' ms ' + (avg < 0 ? 'early' : 'late')], ['Steadiness', '± ' + Math.round(spread) + ' ms']);
   if (!along) rows.push(['Time taken', fmt(secs)]);
   rows.push(['Speed', prefs.speed + '%']);
@@ -591,7 +608,7 @@ function showResults(){
   const tb = document.createElement('table');
   for (const [a, b] of rows){ const tr = tb.insertRow(); tr.insertCell().textContent = a; tr.insertCell().textContent = b; }
   const tip = document.createElement('div'); tip.className = 'time';
-  tip.textContent = acc >= 95 && prefs.speed < 100 ? 'Great. Try it a little faster.' : acc < 70 ? 'Try a slower speed, or loop the hard bars with A and B.' : 'Missed notes are outlined in red.';
+  tip.textContent = acc >= 95 && prefs.strict !== 'strict' ? 'Great. Try a stricter Timing setting.' : acc >= 95 && prefs.speed < 100 ? 'Great. Try it a little faster.' : acc < 70 ? 'Try a slower speed, or loop the hard bars with A and B.' : 'Missed notes are outlined in red.';
   const row = document.createElement('div'); row.className = 'row';
   const again = document.createElement('button'); again.className = 'primary'; again.textContent = 'Try again';
   again.onclick = () => { el.classList.add('hidden'); seek(P.loop && P.A != null ? P.A : P.from); play(); };
@@ -948,20 +965,45 @@ function userOn(p, vel, screen){
 }
 function closeRec(p){ const o = REC.open.get(p); if (!o) return; REC.open.delete(p); REC.notes.push({ p, s:o.s, d:Math.max(.05, P.t - o.s), v:o.v }); }
 function userOff(p){ if (REC.on) closeRec(p); const h = held.get(p); if (h && h.src) h.src.stop(); held.delete(p); dirty = true; }
+const STRICT = { easy:{ tol:.35, chord:.5 }, normal:{ tol:.2, chord:.3 }, strict:{ tol:.1, chord:.15 } };
+const strict = () => STRICT[prefs.strict] || STRICT.easy;
+function feedback(text, good){ P.fb = { text, good, until:performance.now() + 1400 }; dirty = true; }
+function gapText(gap){ // gap = left time - right time, in ms of real time
+  if (Math.abs(gap) <= 60) return ['Together ✓', true];
+  return [(gap < 0 ? 'Left hand ' : 'Right hand ') + (Math.abs(gap) / 1000).toFixed(2) + ' s early', false];
+}
+function groupLive(g, now){ // which keys of the group are still missing: a key counts while it is held, or for a short moment after it was pressed
+  const win = strict().chord * 1000, miss = new Set();
+  for (const q of g.pitches){ const t = g.press.get(q); if (t == null || !(held.has(q) || now - t <= win)) miss.add(q); }
+  return miss;
+}
 function judge(p){
-  const tol = .3;
+  const tol = strict().tol;
   if (prefs.mode === 'wait'){
-    const g = P.groups[P.gi];
-    if (g && g.s - P.t <= tol && g.rem.has(p)){ g.rem.delete(p); P.hits++; if (!g.rem.size){ P.gi++; P.waiting = false; } updScore(); return true; }
-    P.wrong++; updScore(); return false;
+    const g = P.groups[P.gi], now = performance.now();
+    if (!g || !g.pitches.has(p)){ P.wrong++; updScore(); return false; }
+    if (g.s - P.t > tol){ P.early++; updScore(); feedback('Too early: wait for the note to reach the keyboard', false); return false; }
+    g.press.set(p, now);
+    const miss = groupLive(g, now); miss.delete(p); g.rem = miss;
+    if (!miss.size){
+      P.hits += g.pitches.size;
+      let tR = null, tL = null;
+      for (const [q, t] of g.press){ const h = g.hand.get(q); if (h === 'R') tR = tR == null ? t : Math.min(tR, t); else tL = tL == null ? t : Math.min(tL, t); }
+      if (tR != null && tL != null){ const gap = tL - tR; P.gaps.push(gap); const [txt, ok] = gapText(gap); feedback(txt, ok); }
+      g.rem = new Set(); P.gi++; P.waiting = false;
+    }
+    updScore(); return true;
   }
   for (const n of song.notes){
     if (n.s > P.t + tol) break;
-    if (n.p === p && mine(n) && !n.off && !P.hitIds.has(n.id) && !P.judged.has(n.id) && Math.abs(n.s - P.t) <= tol){ P.hitIds.add(n.id); P.offs && P.offs.push((P.t - n.s) / (prefs.speed / 100) * 1000); P.hits++; updScore(); return true; }
+    if (n.p === p && mine(n) && !n.off && !P.hitIds.has(n.id) && !P.judged.has(n.id) && Math.abs(n.s - P.t) <= tol){
+      P.hitIds.add(n.id); const off = (P.t - n.s) / (prefs.speed / 100) * 1000; P.offs && P.offs.push(off); (P.offsH[n.h] = P.offsH[n.h] || []).push(off); P.hits++;
+      if (prefs.hand === 'B'){ const k = Math.round(n.s * 25), o = P.onsets.get(k) || {}; if (o[n.h] == null){ o[n.h] = off; P.onsets.set(k, o); if (o.R != null && o.L != null){ const gap = o.L - o.R; P.gaps.push(gap); const [txt, ok] = gapText(gap); feedback(txt, ok); } } }
+      updScore(); return true; }
   }
   P.wrong++; updScore(); return false;
 }
-function updScore(){ $('scoreTxt').textContent = prefs.mode === 'listen' || (!P.hits && !P.miss && !P.wrong) ? '' : 'Right ' + P.hits + (prefs.mode === 'along' ? ' · Missed ' + P.miss : '') + ' · Wrong keys ' + P.wrong; }
+function updScore(){ $('scoreTxt').textContent = prefs.mode === 'listen' || (!P.hits && !P.miss && !P.wrong && !P.early) ? '' : 'Right ' + P.hits + (prefs.mode === 'along' ? ' · Missed ' + P.miss : '') + ' · Wrong keys ' + P.wrong + (P.early ? ' · Too early ' + P.early : ''); }
 
 /* ---------- playback ---------- */
 const practising = () => prefs.mode !== 'listen';
@@ -975,7 +1017,7 @@ function audible(n){
 }
 function buildGroups(){
   const ns = song.notes.filter(n => mine(n) && !n.off && n.s >= P.t - .001), g = [];
-  for (const n of ns){ const last = g[g.length - 1]; if (last && n.s - last.s < .06) last.rem.add(n.p); else g.push({ s:n.s, rem:new Set([n.p]) }); }
+  for (const n of ns){ let last = g[g.length - 1]; if (!(last && n.s - last.s < .06)){ last = { s:n.s, rem:new Set(), pitches:new Set(), hand:new Map(), press:new Map() }; g.push(last); } last.rem.add(n.p); last.pitches.add(n.p); last.hand.set(n.p, n.h); }
   P.groups = g; P.gi = 0; P.waiting = false;
 }
 function syncPlayback(){ P.ptr = song.notes.findIndex(n => n.s >= P.t - .0005); if (P.ptr < 0) P.ptr = song.notes.length; if (P.playing && prefs.mode === 'wait') buildGroups(); }
@@ -984,7 +1026,7 @@ function play(){
   if (!song.notes.length && !REC.on) return;
   audio(); ac.resume(); $('res').classList.add('hidden');
   if (!REC.on && P.t >= songEnd() - .05) P.t = P.loop && P.A != null ? P.A : 0;
-  P.playing = true; P.last = performance.now(); P.hits = P.miss = P.wrong = 0; P.hitIds.clear(); P.judged.clear(); P.offs = []; P.from = P.t; P.real0 = performance.now(); updScore();
+  P.playing = true; P.last = performance.now(); P.hits = P.miss = P.wrong = P.early = 0; P.hitIds.clear(); P.judged.clear(); P.offs = []; P.offsH = {}; P.gaps = []; P.onsets = new Map(); P.from = P.t; P.real0 = performance.now(); updScore();
   P.lastUnit = Math.floor((P.t - OFF()) / unitLen() + 1e-6);
   syncPlayback(); if (prefs.mode === 'wait') buildGroups();
   $('playBtn').textContent = '❚❚ Pause';
@@ -1009,7 +1051,7 @@ function tick(now){
     if (prefs.mode === 'wait' && !REC.on){
       while (P.gi < P.groups.length && !P.groups[P.gi].rem.size && P.groups[P.gi].s <= nt) P.gi++;
       const g = P.groups[P.gi];
-      if (g && nt >= g.s){ nt = g.s; P.waiting = true; } else P.waiting = false;
+      if (g && nt >= g.s){ nt = g.s; P.waiting = true; if (g.press.size) g.rem = groupLive(g, now); } else P.waiting = false;
     }
     if (P.loop && P.A != null && P.B != null && P.B > P.A && nt >= P.B){ P.t = P.A; syncPlayback(); if (prefs.mode === 'wait') buildGroups(); P.hitIds.clear(); nt = P.A; }
     while (P.ptr < song.notes.length && song.notes[P.ptr].s < nt){
@@ -1140,6 +1182,14 @@ function draw(){
     }
     ctx.globalAlpha = 1;
   }
+  // together lines: join a left-hand note to the right-hand note that starts with it
+  if (prefs.tlines){
+    const byOn = new Map();
+    for (const n of song.notes){ if (n.off || !visible(n)) continue; const y = Y(n.s); if (y < -10) break; if (y > ROLL + 2) continue; const k = Math.round(n.s * 25); const o = byOn.get(k) || { R:null, L:null, y }; const r = rect(n); if (!r) continue; const cx = r.x + r.w / 2; if (n.h === 'R') o.R = o.R == null ? cx : Math.min(o.R, cx); else o.L = o.L == null ? cx : Math.max(o.L, cx); byOn.set(k, o); }
+    ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,.55)';
+    for (const o of byOn.values()){ if (o.R == null || o.L == null) continue; ctx.beginPath(); ctx.moveTo(o.L, o.y - 1); ctx.lineTo(o.R, o.y - 1); ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.beginPath(); ctx.arc(o.L, o.y - 1, 3, 0, 7); ctx.arc(o.R, o.y - 1, 3, 0, 7); ctx.fill(); }
+    ctx.setLineDash([]);
+  }
   // hand position guides (where each hand should be)
   for (const h of ['L', 'R']){
     let a = 999, b = -1;
@@ -1167,6 +1217,11 @@ function draw(){
   }
   // keyboard line glow
   ctx.fillStyle = P.waiting ? '#f5c451' : '#e2374d'; ctx.fillRect(0, ROLL - 1, W, 2);
+  if (P.fb && P.fb.until > performance.now()){
+    ctx.font = '700 18px sans-serif'; const tw = ctx.measureText(P.fb.text).width, y0 = ROLL - 64;
+    ctx.fillStyle = 'rgba(11,18,32,.88)'; rr(W / 2 - tw / 2 - 14, y0, tw + 28, 32, 9); ctx.fill();
+    ctx.fillStyle = P.fb.good ? '#8af5b5' : '#ffb36b'; ctx.textAlign = 'center'; ctx.fillText(P.fb.text, W / 2, y0 + 22); ctx.textAlign = 'left'; dirty = true;
+  }
   if (P.waiting && P.groups[P.gi]){
     const names = [...P.groups[P.gi].rem].sort((a, b) => a - b).map(p => nm(p) + (Math.floor(p / 12) - 1)).join('  ');
     ctx.font = '600 15px sans-serif'; const tw = ctx.measureText('Play: ' + names).width;
@@ -1345,6 +1400,8 @@ bindSel('labels', 'labels'); bindSel('snap', 'snap'); bindSel('range', 'range', 
 bindSel('mode', 'mode', () => { P.hits = P.miss = P.wrong = 0; updScore(); syncPlayback(); if (P.playing && prefs.mode === 'wait') buildGroups(); else P.waiting = false; });
 bindSel('hand', 'hand', () => { syncPlayback(); if (P.playing && prefs.mode === 'wait') buildGroups(); });
 bindSel('other', 'other');
+if (!prefs.strict) prefs.strict = 'easy'; bindSel('strict', 'strict');
+if (prefs.tlines == null) prefs.tlines = true; $('tlines').checked = prefs.tlines; $('tlines').addEventListener('change', e => { prefs.tlines = e.target.checked; savePrefs(); dirty = true; });
 $('guide').checked = prefs.guide; $('guide').addEventListener('change', e => { prefs.guide = e.target.checked; savePrefs(); });
 $('speed').value = prefs.speed; $('speedTxt').textContent = prefs.speed + '%';
 $('speed').addEventListener('input', e => { prefs.speed = +e.target.value; $('speedTxt').textContent = prefs.speed + '%'; savePrefs(); });
