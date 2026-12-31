@@ -600,7 +600,9 @@ function parseMusicXML(xml, fname){
 async function readSheets(files){
   const base = f => f.name.replace(/\.\w+$/, ''); files = [...files].sort((a, b) => base(a).localeCompare(base(b), undefined, { numeric:true }));
   const texts = []; for (const f of files) texts.push(/\.mxl$/i.test(f.name) ? await unzipXml(await f.arrayBuffer()) : await f.text());
-  const xml = texts.length > 1 ? mergeXml(texts) : texts[0];
+  let xml = texts.length > 1 ? mergeXml(texts) : texts[0];
+  // music readers often mistake a dashed line for an 8va/15ma sign, which would draw the notes in the wrong octave: the notes keep their written pitch, so drop the sign
+  if (/<octave-shift/.test(xml)){ const d = new DOMParser().parseFromString(xml, 'application/xml'); d.querySelectorAll('direction').forEach(el => { if (el.querySelector('octave-shift')) el.remove(); }); xml = new XMLSerializer().serializeToString(d); }
   const s = parseMusicXML(xml, files[0].name.replace(/[-_ ]*(page|p)?[-_ ]*\d+(\.\w+)$/i, '$2'));
   if (!s.notes.length) throw Error('no notes were found');
   s.sheet.z = await gzipB64(xml);
