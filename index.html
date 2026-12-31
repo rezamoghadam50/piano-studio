@@ -563,15 +563,15 @@ function parseMusicXML(xml, fname){
   const segno = M.findIndex(x => x.segno), coda = M.findIndex((x, k) => x.coda && !x.tocoda && k > 0);
   while (i < nM && order.length < 4000){
     const X = M[i];
-    if (X.fwd && !jump){ start = i; pass = 1; }
+    if (X.fwd && !jump && !after){ start = i; pass = 1; }
     jump = false;
-    if (X.end && !after){ inEnd = true; if (!X.end.includes(pass)){ let k = i; while (k < nM - 1 && !M[k].endStop) k++; i = k + 1; continue; } }
+    if (X.end){ inEnd = true; if (!X.end.includes(pass)){ let k = i; while (k < nM - 1 && !M[k].endStop) k++; i = k + 1; continue; } }
     else if (!X.end && inEnd && !X.back){ inEnd = false; }
     order.push(i);
     if (X.back && !after){ const n = done.get(i) || 0; if (n < X.times - 1){ done.set(i, n + 1); pass++; i = start; jump = true; continue; } start = i + 1; }
     if (after && X.fine) break;
     if (after && X.tocoda && coda > i){ i = coda; continue; }
-    if (!after && (X.dacapo || X.dalsegno)){ after = true; i = X.dalsegno && segno >= 0 ? segno : 0; pass = 99; jump = true; continue; }
+    if (!after && (X.dacapo || X.dalsegno)){ after = true; i = X.dalsegno && segno >= 0 ? segno : 0; pass = Math.max(1, ...M.flatMap(x => x.end || [])); /* after D.S./D.C. repeats are not taken again and only the last ending is played */ jump = true; continue; }
     if (X.endStop && !X.back) inEnd = false;
     i++;
   }
